@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist",
+    "sourceMap": true
+  },
+  "include": ["src"],
+  // Outils de démonstration locale (dépendances de développement) : hors de l'image de production.
+  "exclude": ["src/tools/local-stack.ts", "src/tools/dev-oidc.ts"]
+}
