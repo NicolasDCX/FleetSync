@@ -1,0 +1,96 @@
+# Intégration continue GitLab : lint, types, tests et build des trois briques, puis images Docker.
+stages: [check, package]
+
+default:
+  interruptible: true
+
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS
+      when: never
+    - if: $CI_COMMIT_BRANCH
+
+.node:
+  image: node:24-alpine
+  variables:
+    npm_config_cache: $CI_PROJECT_DIR/.npm
+  before_script:
+    - cd $APP_DIR
+    - npm ci --no-audit --no-fund
+
+api:
+  extends: .node
+  stage: check
+  variables:
+    APP_DIR: api
+    POSTGRES_DB: fleetsync_test
+    POSTGRES_USER: fleetsync
+    POSTGRES_PASSWORD: fleetsync
+    # Tests d'intégration sur un vrai PostgreSQL (service ci-dessous).
+    TEST_DATABASE_URL: postgres://fleetsync:fleetsync@postgres:5432/fleetsync_test
+  services:
+    - name: postgres:18-alpine
+      alias: postgres
+  cache:
+    key: { files: [api/package-lock.json] }
+    paths: [.npm/]
+  script:
+    - npm run lint
+    - npm run typecheck
+    - npm test
+    - npm run build
+  rules:
+    - changes: [api/**/*, .gitlab-ci.yml]
+
+web:
+  extends: .node
+  stage: check
+  variables:
+    APP_DIR: web
+  cache:
+    key: { files: [web/package-lock.json] }
+    paths: [.npm/]
+  script:
+    - npm run lint
+    - npm test
+    - npm run build
+  artifacts:
+    paths: [web/dist/]
+    expire_in: 1 week
+  rules:
+    - changes: [web/**/*, .gitlab-ci.yml]
+
+data:
+  stage: check
+  image: ghcr.io/astral-sh/uv:python3.13-bookworm-slim
+  variables:
+    UV_CACHE_DIR: $CI_PROJECT_DIR/.uv-cache
+  cache:
+    key: { files: [data/uv.lock] }
+    paths: [.uv-cache/]
+  before_script:
+    - cd data
+    - uv sync --locked
+  script:
+    - uv run ruff check .
+    - uv run ruff format --check .
+    - uv run pytest
+  rules:
+    - changes: [data/**/*, .gitlab-ci.yml]
+
+# Images publiées dans le registre du projet, uniquement sur la branche principale.
+images:
+  stage: package
+  image: docker:28
+  services: [docker:28-dind]
+  parallel:
+    matrix:
+      - COMPONENT: [api, web, data]
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - docker build -t "$CI_REGISTRY_IMAGE/$COMPONENT:$CI_COMMIT_SHORT_SHA" -t "$CI_REGISTRY_IMAGE/$COMPONENT:latest" "$COMPONENT"
+    - docker push --all-tags "$CI_REGISTRY_IMAGE/$COMPONENT"
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

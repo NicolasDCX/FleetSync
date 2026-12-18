@@ -1,0 +1,116 @@
+# FleetSync, environnement complet de démonstration :
+#   docker compose up --build                     → http://localhost:8081 (application), :3000/docs (API), :8080 (Keycloak)
+#   docker compose run --rm data reconcile        → rapprochement du mois précédent (profil « jobs »)
+
+x-api-env: &api-env
+  DATABASE_URL: postgres://fleetsync:fleetsync@postgres:5432/fleetsync
+  REDIS_URL: redis://redis:6379
+  # L'émetteur est l'URL publique de Keycloak (celle que voit le navigateur) ; les clés sont lues sur le réseau interne.
+  OIDC_ISSUER: http://localhost:8080/realms/fleetsync
+  OIDC_JWKS_URL: http://keycloak:8080/realms/fleetsync/protocol/openid-connect/certs
+  OIDC_AUDIENCE: fleetsync-api
+  CORS_ORIGIN: http://localhost:5173
+  FUEL_PROVIDER_WEBHOOK_SECRET: ${FUEL_PROVIDER_WEBHOOK_SECRET:-change-me-carbucard-dev-secret}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  AI_TRIAGE_MODEL: ${AI_TRIAGE_MODEL:-claude-opus-5-5}
+  LOG_LEVEL: info
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: fleetsync
+      POSTGRES_USER: fleetsync
+      POSTGRES_PASSWORD: fleetsync
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U fleetsync -d fleetsync"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:8-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: http://localhost:8080
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+      KC_HEALTH_ENABLED: "true"
+    ports: ["8080:8080"]
+    volumes:
+      - ./infra/keycloak/fleetsync-realm.json:/opt/keycloak/data/import/fleetsync-realm.json:ro
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/9000 &&
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3 &&
+          grep -q '"UP"' <&3
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # Migrations SQL puis données de démonstration (seulement si la base est vide).
+  migrate:
+    build: ./api
+    command: ["sh", "-c", "node dist/db/migrate-cli.js && node dist/db/seed-cli.js --if-empty"]
+    environment: *api-env
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  api:
+    build: ./api
+    environment: *api-env
+    ports: ["3000:3000"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+      keycloak: { condition: service_healthy }
+
+  # Tâches en arrière-plan (BullMQ) : tri des sinistres, webhooks sortants, rappels quotidiens à 7 h.
+  worker:
+    build: ./api
+    command: ["node", "dist/worker.js"]
+    environment: *api-env
+    healthcheck: { disable: true }
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  web:
+    build:
+      context: ./web
+      args:
+        VITE_OIDC_AUTHORITY: http://localhost:8080/realms/fleetsync
+        VITE_OIDC_CLIENT_ID: fleetsync-web
+    ports: ["8081:8080"]
+    depends_on:
+      api: { condition: service_healthy }
+
+  # Traitements de données Python/DuckDB, lancés à la demande (ou par un planificateur).
+  data:
+    build: ./data
+    profiles: ["jobs"]
+    environment:
+      FLEETSYNC_API_URL: http://api:3000
+      OIDC_TOKEN_URL: http://keycloak:8080/realms/fleetsync/protocol/openid-connect/token
+      FLEETSYNC_CLIENT_ID: fleetsync-data
+      FLEETSYNC_CLIENT_SECRET: ${FLEETSYNC_DATA_CLIENT_SECRET:-fleetsync-data-dev-secret}
+    volumes: ["./data/reports:/app/reports"]
+    depends_on:
+      api: { condition: service_healthy }
+
+volumes:
+  pgdata:

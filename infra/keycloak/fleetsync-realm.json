@@ -1,0 +1,113 @@
+{
+  "realm": "fleetsync",
+  "displayName": "FleetSync",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "bruteForceProtected": true,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "internationalizationEnabled": true,
+  "supportedLocales": ["fr", "en"],
+  "defaultLocale": "fr",
+  "roles": {
+    "realm": [
+      { "name": "fleet_manager", "description": "Gestionnaire de flotte : véhicules, sinistres, anomalies, intégrations" },
+      { "name": "driver", "description": "Conducteur : son véhicule, ses relevés kilométriques et ses sinistres" },
+      { "name": "integration", "description": "Compte de service : API d'intégration (traitements de données)" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "fleetsync-web",
+      "name": "FleetSync (application web)",
+      "description": "Client public : flux authorization code avec PKCE, aucun secret côté navigateur.",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "rootUrl": "http://localhost:8081",
+      "redirectUris": ["http://localhost:5173/*", "http://localhost:8081/*"],
+      "webOrigins": ["http://localhost:5173", "http://localhost:8081"],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "http://localhost:5173/*##http://localhost:8081/*"
+      },
+      "protocolMappers": [
+        {
+          "name": "audience fleetsync-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "fleetsync-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "fleetsync-data",
+      "name": "FleetSync (traitements de données)",
+      "description": "Client confidentiel : OAuth2 client credentials pour les jobs Python. Secret de développement uniquement.",
+      "enabled": true,
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "clientAuthenticatorType": "client-secret",
+      "secret": "fleetsync-data-dev-secret",
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "audience fleetsync-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "consentRequired": false,
+          "config": {
+            "included.custom.audience": "fleetsync-api",
+            "access.token.claim": "true",
+            "id.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "manager@demo.fr",
+      "email": "manager@demo.fr",
+      "emailVerified": true,
+      "firstName": "Claire",
+      "lastName": "Dubois",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "demo", "temporary": false }],
+      "realmRoles": ["default-roles-fleetsync", "fleet_manager"]
+    },
+    {
+      "id": "c4a7e1b2-3d5f-4a6b-8c9d-0e1f2a3b4c71",
+      "username": "chauffeur@demo.fr",
+      "email": "chauffeur@demo.fr",
+      "emailVerified": true,
+      "firstName": "Camille",
+      "lastName": "Martin",
+      "enabled": true,
+      "credentials": [{ "type": "password", "value": "demo", "temporary": false }],
+      "realmRoles": ["default-roles-fleetsync", "driver"]
+    },
+    {
+      "username": "service-account-fleetsync-data",
+      "enabled": true,
+      "serviceAccountClientId": "fleetsync-data",
+      "realmRoles": ["default-roles-fleetsync", "integration"]
+    }
+  ]
+}
